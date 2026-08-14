@@ -1,5 +1,58 @@
 const PRUNA_API_URL = "https://api.pruna.ai/v1/predictions";
 
+const MODEL_CONFIGS = {
+  "p-image": {
+    header: "p-image",
+    input: (prompt: string) => ({ prompt, aspect_ratio: "1:1", seed: 42 }),
+  },
+  "p-image-ideogram": {
+    header: "p-image-ideogram",
+    input: (prompt: string) => ({
+      prompt,
+      aspect_ratio: "1:1",
+      thinking: "very_low",
+      image_size: "1K",
+      prompt_upsampling: false,
+    }),
+  },
+  "flux-2-klein-4b": {
+    header: "flux-2-klein-4b",
+    input: (prompt: string) => ({ prompt, aspect_ratio: "1:1" }),
+  },
+  "qwen-image-fast": {
+    header: "qwen-image-fast",
+    input: (prompt: string) => ({ prompt, aspect_ratio: "1:1" }),
+  },
+  "wan-image-small": {
+    header: "wan-image-small",
+    input: (prompt: string) => ({ prompt, aspect_ratio: "1:1" }),
+  },
+  "z-image-turbo": {
+    header: "z-image-turbo",
+    input: (prompt: string) => ({ prompt, aspect_ratio: "1:1" }),
+  },
+  "qwen-image": {
+    header: "qwen-image",
+    input: (prompt: string) => ({ prompt, aspect_ratio: "1:1" }),
+  },
+  "flux-dev": {
+    header: "flux-dev",
+    input: (prompt: string) => ({
+      prompt,
+      speed_mode: "Juiced 🔥 (default)",
+      num_inference_steps: 28,
+      guidance: 3.5,
+      seed: 42,
+      aspect_ratio: "1:1",
+      image_size: 1024,
+      output_format: "jpg",
+      output_quality: 80,
+    }),
+  },
+} as const;
+
+type ModelKey = keyof typeof MODEL_CONFIGS;
+
 export async function POST(request: Request) {
   const apiKey = process.env.PRUNA_API_KEY;
   if (!apiKey) {
@@ -10,9 +63,14 @@ export async function POST(request: Request) {
   }
 
   let prompt = "";
+  let model: ModelKey = "p-image";
   try {
-    const body = (await request.json()) as { prompt?: unknown };
+    const body = (await request.json()) as { prompt?: unknown; model?: unknown };
     prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+    if (typeof body.model !== "string" || !(body.model in MODEL_CONFIGS)) {
+      return Response.json({ error: "Unknown Pruna model." }, { status: 400 });
+    }
+    model = body.model as ModelKey;
   } catch {
     return Response.json({ error: "Invalid JSON body." }, { status: 400 });
   }
@@ -27,17 +85,16 @@ export async function POST(request: Request) {
   const totalStart = performance.now();
 
   try {
+    const config = MODEL_CONFIGS[model];
     const generationResponse = await fetch(PRUNA_API_URL, {
       method: "POST",
       headers: {
         apikey: apiKey,
-        Model: "p-image",
+        Model: config.header,
         "Try-Sync": "true",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        input: { prompt, aspect_ratio: "1:1", seed: 42 },
-      }),
+      body: JSON.stringify({ input: config.input(prompt) }),
     });
 
     const generationBody = (await generationResponse.json()) as {
@@ -85,6 +142,7 @@ export async function POST(request: Request) {
         "X-Generation-Ready-Ms": generationReadyMs.toFixed(1),
         "X-Pruna-Download-Ms": prunaDownloadMs.toFixed(1),
         "X-Server-End-To-End-Ms": serverEndToEndMs.toFixed(1),
+        "X-Pruna-Model": model,
       },
     });
   } catch (cause) {

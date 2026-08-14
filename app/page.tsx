@@ -7,6 +7,46 @@ type StyleKey = "engraving" | "pixel";
 type BackgroundKey = "minimal" | "solid" | "blob";
 type PreviewKey = "original" | "multiply" | "chroma";
 type MultiplyMode = "source" | "lines" | "background";
+type LabMode = "generate" | "edit" | "video";
+type RaceStatus = "queued" | "running" | "succeeded" | "failed";
+
+const GENERATION_MODELS = [
+  { id: "p-image", label: "P-Image", price: 0.005, note: "Pruna performance model" },
+  { id: "p-image-ideogram", label: "P-Image Ideogram · very low", price: 0.003, note: "Fastest Ideogram mode · 1K" },
+  { id: "flux-2-klein-4b", label: "FLUX.2 Klein 4B", price: 0.0001, note: "Cheapest endpoint" },
+  { id: "qwen-image-fast", label: "Qwen Image Fast", price: 0.005, note: "Fast Qwen variant" },
+  { id: "wan-image-small", label: "Wan Image Small", price: 0.005, note: "Compact image model" },
+  { id: "z-image-turbo", label: "Z-Image Turbo", price: 0.005, note: "Turbo endpoint" },
+  { id: "qwen-image", label: "Qwen Image", price: 0.025, note: "Quality reference" },
+  { id: "flux-dev", label: "FLUX.1 Dev · Juiced", price: 0.005, note: "Older quality baseline" },
+] as const;
+
+const EDIT_MODELS = [
+  { id: "p-image-edit", label: "P-Image Edit", price: 0.01, note: "Pruna performance editor" },
+  { id: "qwen-image-edit-plus", label: "Qwen Image Edit Plus", price: 0.03, note: "Advanced edit reference" },
+] as const;
+
+const VIDEO_MODELS = [
+  { id: "p-video", label: "P-Video · draft 720p", priceLabel: "$0.025 est. / 5s", price: 0.025, needsImage: false, optionalImage: true, prompt: "A single minimal line-art desk fan remains centered on a warm white background. Its blades begin turning slowly, with a very gentle camera push-in. Clean sparse illustration, no new objects, no text." },
+  { id: "wan-t2v", label: "Wan Text-to-Video · 480p", priceLabel: "$0.05 / video", price: 0.05, needsImage: false, optionalImage: false, prompt: "A single illustrated desk fan centered on a clean white background, blades rotating smoothly, subtle paper texture, locked camera, minimal motion, no text, no extra objects." },
+  { id: "vace", label: "VACE · extra juiced", priceLabel: "Variable price", price: null, needsImage: false, optionalImage: true, prompt: "A single minimal illustrated object centered in frame begins moving gently while the composition and clean background remain unchanged, locked camera, sparse line-art style." },
+  { id: "wan-i2v", label: "Wan Image-to-Video · 480p", priceLabel: "$0.05 / video", price: 0.05, needsImage: true, optionalImage: false, prompt: "Keep the subject centered and preserve its exact design. Add one subtle natural motion and a very slow camera push-in. Keep the background clean and unchanged. No new objects or text." },
+] as const;
+
+type GenerationModelKey = typeof GENERATION_MODELS[number]["id"];
+type EditModelKey = typeof EDIT_MODELS[number]["id"];
+type VideoModelKey = typeof VIDEO_MODELS[number]["id"];
+
+type RaceResult = {
+  model: string;
+  label: string;
+  price: number;
+  status: RaceStatus;
+  blob?: Blob;
+  url?: string;
+  timing?: Timing;
+  error?: string;
+};
 
 type Timing = {
   generationReadyMs: number;
@@ -33,6 +73,7 @@ type Run = {
   prompt: string;
   elements: string;
   backgroundColor: string | null;
+  model: string;
 };
 
 const PRESETS = [
@@ -99,6 +140,41 @@ async function chromaKey(blob: Blob, keyColor: string, tolerance: number) {
   });
 }
 
+async function accentTreatment(blob: Blob, accentColor: string, mode: Exclude<MultiplyMode, "source">) {
+  const bitmap = await createImageBitmap(blob);
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) throw new Error("Canvas is unavailable.");
+  context.drawImage(bitmap, 0, 0);
+  bitmap.close();
+
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+  const accent = hexToRgb(accentColor);
+  const paleMix = mode === "lines" ? 0.91 : 0.68;
+  const pale = {
+    r: Math.round(accent.r + (255 - accent.r) * paleMix),
+    g: Math.round(accent.g + (255 - accent.g) * paleMix),
+    b: Math.round(accent.b + (255 - accent.b) * paleMix),
+  };
+
+  for (let index = 0; index < pixels.data.length; index += 4) {
+    const luminance = (pixels.data[index] * 0.2126 + pixels.data[index + 1] * 0.7152 + pixels.data[index + 2] * 0.0722) / 255;
+    const ink = Math.max(0, Math.min(1, (1 - luminance - 0.025) / 0.9));
+    const from = mode === "lines" ? pale : accent;
+    const to = mode === "lines" ? accent : pale;
+    pixels.data[index] = Math.round(from.r + (to.r - from.r) * ink);
+    pixels.data[index + 1] = Math.round(from.g + (to.g - from.g) * ink);
+    pixels.data[index + 2] = Math.round(from.b + (to.b - from.b) * ink);
+  }
+  context.putImageData(pixels, 0, 0);
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((result) => result ? resolve(result) : reject(new Error("Could not create treatment PNG.")), "image/png");
+  });
+}
+
 function download(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -106,6 +182,10 @@ function download(blob: Blob, filename: string) {
   link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function wait(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export default function Home() {
@@ -117,6 +197,7 @@ export default function Home() {
   const [background, setBackground] = useState<BackgroundKey>("minimal");
   const [backgroundColor, setBackgroundColor] = useState("#78F28A");
   const [preview, setPreview] = useState<PreviewKey>("original");
+  const [selectedModel, setSelectedModel] = useState<GenerationModelKey>("p-image");
   const [multiplyMode, setMultiplyMode] = useState<MultiplyMode>("lines");
   const [accentColor, setAccentColor] = useState("#C55A3D");
   const [keyColor, setKeyColor] = useState("#78F28A");
@@ -125,11 +206,28 @@ export default function Home() {
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
   const [keyedBlob, setKeyedBlob] = useState<Blob | null>(null);
   const [keyedUrl, setKeyedUrl] = useState<string | null>(null);
+  const [accentBlob, setAccentBlob] = useState<Blob | null>(null);
+  const [accentUrl, setAccentUrl] = useState<string | null>(null);
   const [timing, setTiming] = useState<Timing | null>(null);
   const [runs, setRuns] = useState<Run[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingSavedId, setLoadingSavedId] = useState<number | null>(null);
+  const [labMode, setLabMode] = useState<LabMode>("generate");
+  const [generationRace, setGenerationRace] = useState<RaceResult[]>([]);
+  const [raceRunning, setRaceRunning] = useState(false);
+  const [editSourceBlob, setEditSourceBlob] = useState<Blob | null>(null);
+  const [editSourceUrl, setEditSourceUrl] = useState<string | null>(null);
+  const [editPrompt, setEditPrompt] = useState("Keep the subject centered and preserve its identity. Replace the background with one flat warm cream colour. Keep the same minimal illustration style. No text or extra objects.");
+  const [selectedEditModel, setSelectedEditModel] = useState<EditModelKey>("p-image-edit");
+  const [editRace, setEditRace] = useState<RaceResult[]>([]);
+  const [editRunning, setEditRunning] = useState(false);
+  const [selectedVideoModel, setSelectedVideoModel] = useState<VideoModelKey>("p-video");
+  const [videoPrompt, setVideoPrompt] = useState(VIDEO_MODELS[0].prompt);
+  const [videoSourceBlob, setVideoSourceBlob] = useState<Blob | null>(null);
+  const [videoSourceUrl, setVideoSourceUrl] = useState<string | null>(null);
+  const [videoResult, setVideoResult] = useState<RaceResult | null>(null);
+  const [videoRunning, setVideoRunning] = useState(false);
   const lastRun = useRef<Record<string, unknown> | null>(null);
   const sourceUrlRef = useRef<string | null>(null);
   const outputRef = useRef<HTMLDivElement | null>(null);
@@ -169,17 +267,38 @@ export default function Home() {
     };
   }, [sourceBlob, keyColor, tolerance]);
 
+  useEffect(() => {
+    let cancelled = false;
+    let generatedUrl: string | null = null;
+    if (!sourceBlob || multiplyMode === "source") {
+      setAccentBlob(null);
+      setAccentUrl(null);
+      return;
+    }
+    void accentTreatment(sourceBlob, accentColor, multiplyMode).then((blob) => {
+      if (cancelled) return;
+      generatedUrl = URL.createObjectURL(blob);
+      setAccentBlob(blob);
+      setAccentUrl(generatedUrl);
+    });
+    return () => {
+      cancelled = true;
+      if (generatedUrl) URL.revokeObjectURL(generatedUrl);
+    };
+  }, [sourceBlob, accentColor, multiplyMode]);
+
   function choosePreset(next: typeof PRESETS[number]) {
     setPreset(next.label);
     setSubject(next.subject);
     setElements(next.elements);
   }
 
-  async function logRun(payload: Record<string, unknown>, image?: Blob) {
+  async function logRun(payload: Record<string, unknown>, image?: Blob, refresh = true) {
     const request = image ? (() => {
       const form = new FormData();
       form.append("metadata", JSON.stringify(payload));
-      form.append("image", image, `pruna-${Date.now()}.${image.type === "image/png" ? "png" : image.type === "image/webp" ? "webp" : "jpg"}`);
+      const extension = image.type === "image/png" ? "png" : image.type === "image/webp" ? "webp" : image.type === "video/mp4" ? "mp4" : image.type === "video/webm" ? "webm" : "jpg";
+      form.append("image", image, `pruna-${Date.now()}.${extension}`);
       return { method: "POST", body: form };
     })() : {
       method: "POST",
@@ -187,7 +306,42 @@ export default function Home() {
       body: JSON.stringify(payload),
     };
     await fetch("/api/runs", request).catch(() => null);
-    await loadRuns();
+    if (refresh) await loadRuns();
+  }
+
+  async function requestGeneration(model: GenerationModelKey, promptText: string) {
+    const browserStart = performance.now();
+    const response = await fetch("/api/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: promptText, model }),
+    });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => null);
+      throw new Error(detail?.detail ? `${detail.error}: ${String(detail.detail)}` : detail?.error || `Generation failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    return {
+      blob,
+      timing: {
+        generationReadyMs: Number(response.headers.get("X-Generation-Ready-Ms")),
+        prunaDownloadMs: Number(response.headers.get("X-Pruna-Download-Ms")),
+        serverEndToEndMs: Number(response.headers.get("X-Server-End-To-End-Ms")),
+        browserEndToEndMs: performance.now() - browserStart,
+      } satisfies Timing,
+    };
+  }
+
+  function applyResult(blob: Blob, nextTiming: Timing, metadata: Record<string, unknown>, preferredPreview: PreviewKey = "original") {
+    const nextUrl = URL.createObjectURL(blob);
+    if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
+    sourceUrlRef.current = nextUrl;
+    setSourceBlob(blob);
+    setSourceUrl(nextUrl);
+    setTiming(nextTiming);
+    setKeyColor(typeof metadata.backgroundColor === "string" ? metadata.backgroundColor : backgroundColor);
+    setPreview(preferredPreview);
+    lastRun.current = metadata;
   }
 
   async function showSavedRun(run: Run) {
@@ -206,6 +360,7 @@ export default function Home() {
       setPreview("original");
       setKeyColor(run.backgroundColor || backgroundColor);
       lastRun.current = {
+        model: run.model,
         preset: run.preset,
         style: run.style,
         subject: run.subject,
@@ -232,45 +387,174 @@ export default function Home() {
 
   async function generate() {
     if (!subject.trim() || !elements.trim() || loading) return;
-    const runBase = { preset, style, subject: subject.trim(), elements: elements.trim(), background, backgroundColor, prompt };
+    const runBase = { model: selectedModel, preset, style, subject: subject.trim(), elements: elements.trim(), background, backgroundColor, prompt };
     lastRun.current = runBase;
     setLoading(true);
     setError(null);
-    const browserStart = performance.now();
 
     try {
-      const response = await fetch("/api/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
-      });
-      if (!response.ok) {
-        const detail = await response.json().catch(() => null);
-        throw new Error(detail?.error || `Generation failed (${response.status})`);
-      }
-
-      const blob = await response.blob();
-      const nextTiming = {
-        generationReadyMs: Number(response.headers.get("X-Generation-Ready-Ms")),
-        prunaDownloadMs: Number(response.headers.get("X-Pruna-Download-Ms")),
-        serverEndToEndMs: Number(response.headers.get("X-Server-End-To-End-Ms")),
-        browserEndToEndMs: performance.now() - browserStart,
-      };
-      const nextUrl = URL.createObjectURL(blob);
-      if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
-      sourceUrlRef.current = nextUrl;
-      setSourceBlob(blob);
-      setSourceUrl(nextUrl);
-      setTiming(nextTiming);
-      setKeyColor(backgroundColor);
-      setPreview(background === "solid" ? "chroma" : "original");
+      const { blob, timing: nextTiming } = await requestGeneration(selectedModel, prompt);
+      applyResult(blob, nextTiming, runBase, background === "solid" ? "chroma" : "original");
       void logRun({ ...runBase, status: "succeeded", ...nextTiming, imageBytes: blob.size, contentType: blob.type }, blob);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Generation failed";
       setError(message);
-      void logRun({ ...runBase, status: "failed", browserEndToEndMs: performance.now() - browserStart, error: message });
+      void logRun({ ...runBase, status: "failed", error: message });
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function runGenerationRace() {
+    if (raceRunning || loading || !subject.trim() || !elements.trim()) return;
+    generationRace.forEach((result) => { if (result.url) URL.revokeObjectURL(result.url); });
+    const base = { preset, style, subject: subject.trim(), elements: elements.trim(), background, backgroundColor, prompt };
+    const initial: RaceResult[] = GENERATION_MODELS.map((model) => ({ model: model.id, label: model.label, price: model.price, status: "queued" }));
+    const completed: Array<{ payload: Record<string, unknown>; blob?: Blob }> = [];
+    let fastest: { blob: Blob; timing: Timing; metadata: Record<string, unknown> } | null = null;
+    setGenerationRace(initial);
+    setRaceRunning(true);
+    setError(null);
+
+    for (const model of GENERATION_MODELS) {
+      setGenerationRace((current) => current.map((item) => item.model === model.id ? { ...item, status: "running" } : item));
+      const metadata = { ...base, model: model.id };
+      try {
+        const result = await requestGeneration(model.id, prompt);
+        const url = URL.createObjectURL(result.blob);
+        setGenerationRace((current) => current.map((item) => item.model === model.id ? { ...item, status: "succeeded", blob: result.blob, url, timing: result.timing } : item));
+        completed.push({ payload: { ...metadata, status: "succeeded", ...result.timing, imageBytes: result.blob.size, contentType: result.blob.type }, blob: result.blob });
+        if (!fastest || result.timing.browserEndToEndMs < fastest.timing.browserEndToEndMs) fastest = { blob: result.blob, timing: result.timing, metadata };
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Generation failed";
+        setGenerationRace((current) => current.map((item) => item.model === model.id ? { ...item, status: "failed", error: message } : item));
+        completed.push({ payload: { ...metadata, status: "failed", error: message } });
+      }
+    }
+
+    if (fastest) applyResult(fastest.blob, fastest.timing, fastest.metadata);
+    setRaceRunning(false);
+    void Promise.all(completed.map((item) => logRun(item.payload, item.blob, false))).then(loadRuns);
+  }
+
+  function setEditSource(blob: Blob) {
+    if (editSourceUrl) URL.revokeObjectURL(editSourceUrl);
+    setEditSourceBlob(blob);
+    setEditSourceUrl(URL.createObjectURL(blob));
+  }
+
+  async function requestEdit(model: EditModelKey, promptText: string, image: Blob) {
+    const form = new FormData();
+    form.append("model", model);
+    form.append("prompt", promptText);
+    form.append("image", image, `edit-source.${image.type === "image/png" ? "png" : image.type === "image/webp" ? "webp" : "jpg"}`);
+    const browserStart = performance.now();
+    const response = await fetch("/api/edit", { method: "POST", body: form });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => null);
+      throw new Error(detail?.detail ? `${detail.error}: ${String(detail.detail)}` : detail?.error || `Edit failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    return {
+      blob,
+      timing: {
+        generationReadyMs: Number(response.headers.get("X-Generation-Ready-Ms")),
+        prunaDownloadMs: Number(response.headers.get("X-Pruna-Download-Ms")),
+        serverEndToEndMs: Number(response.headers.get("X-Server-End-To-End-Ms")),
+        browserEndToEndMs: performance.now() - browserStart,
+      } satisfies Timing,
+    };
+  }
+
+  async function runEditModels(models: readonly typeof EDIT_MODELS[number][]) {
+    if (!editSourceBlob || !editPrompt.trim() || editRunning) return;
+    editRace.forEach((result) => { if (result.url) URL.revokeObjectURL(result.url); });
+    const initial: RaceResult[] = models.map((model) => ({ model: model.id, label: model.label, price: model.price, status: "queued" }));
+    const completed: Array<{ payload: Record<string, unknown>; blob?: Blob }> = [];
+    let fastest: { blob: Blob; timing: Timing; metadata: Record<string, unknown> } | null = null;
+    setEditRace(initial);
+    setEditRunning(true);
+    setError(null);
+
+    for (const model of models) {
+      setEditRace((current) => current.map((item) => item.model === model.id ? { ...item, status: "running" } : item));
+      const metadata = { model: model.id, preset: "Edit lab", style: "edit", subject: editPrompt.trim(), elements: "Uploaded source image", background: "source", backgroundColor: null, prompt: editPrompt.trim() };
+      try {
+        const result = await requestEdit(model.id, editPrompt.trim(), editSourceBlob);
+        const url = URL.createObjectURL(result.blob);
+        setEditRace((current) => current.map((item) => item.model === model.id ? { ...item, status: "succeeded", blob: result.blob, url, timing: result.timing } : item));
+        completed.push({ payload: { ...metadata, status: "succeeded", ...result.timing, imageBytes: result.blob.size, contentType: result.blob.type }, blob: result.blob });
+        if (!fastest || result.timing.browserEndToEndMs < fastest.timing.browserEndToEndMs) fastest = { blob: result.blob, timing: result.timing, metadata };
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Edit failed";
+        setEditRace((current) => current.map((item) => item.model === model.id ? { ...item, status: "failed", error: message } : item));
+        completed.push({ payload: { ...metadata, status: "failed", error: message } });
+      }
+    }
+
+    if (fastest) applyResult(fastest.blob, fastest.timing, fastest.metadata);
+    setEditRunning(false);
+    void Promise.all(completed.map((item) => logRun(item.payload, item.blob, false))).then(loadRuns);
+  }
+
+  function setVideoSource(blob: Blob) {
+    if (videoSourceUrl) URL.revokeObjectURL(videoSourceUrl);
+    setVideoSourceBlob(blob);
+    setVideoSourceUrl(URL.createObjectURL(blob));
+  }
+
+  async function runVideo() {
+    const config = VIDEO_MODELS.find((model) => model.id === selectedVideoModel)!;
+    if (!videoPrompt.trim() || videoRunning || (config.needsImage && !videoSourceBlob)) return;
+    if (videoResult?.url) URL.revokeObjectURL(videoResult.url);
+    const started = performance.now();
+    setVideoRunning(true);
+    setError(null);
+    setVideoResult({ model: config.id, label: config.label, price: config.price ?? 0, status: "running" });
+
+    try {
+      const form = new FormData();
+      form.append("model", config.id);
+      form.append("prompt", videoPrompt.trim());
+      if (videoSourceBlob) form.append("image", videoSourceBlob, `video-source.${videoSourceBlob.type === "image/png" ? "png" : videoSourceBlob.type === "image/webp" ? "webp" : "jpg"}`);
+      const submitResponse = await fetch("/api/video", { method: "POST", body: form });
+      const submitted = await submitResponse.json() as { id?: string; error?: string; detail?: unknown };
+      if (!submitResponse.ok || !submitted.id) throw new Error(submitted.detail ? `${submitted.error}: ${String(submitted.detail)}` : submitted.error || "Video submission failed.");
+
+      let ready = false;
+      for (let attempt = 0; attempt < 240; attempt += 1) {
+        await wait(2000);
+        const statusResponse = await fetch(`/api/video/status?id=${encodeURIComponent(submitted.id)}`, { cache: "no-store" });
+        const status = await statusResponse.json() as { status?: string; ready?: boolean; error?: unknown };
+        if (!statusResponse.ok) throw new Error(String(status.error || "Could not check video status."));
+        if (status.status === "failed" || status.status === "canceled") throw new Error(String(status.error || `Video ${status.status}.`));
+        if (status.ready) { ready = true; break; }
+      }
+      if (!ready) throw new Error("Video did not finish within eight minutes.");
+
+      const generationReadyMs = performance.now() - started;
+      const downloadStart = performance.now();
+      const fileResponse = await fetch(`/api/video/file?id=${encodeURIComponent(submitted.id)}`);
+      if (!fileResponse.ok) throw new Error("Video completed but its file could not be downloaded.");
+      const blob = await fileResponse.blob();
+      const prunaDownloadMs = performance.now() - downloadStart;
+      const nextTiming: Timing = {
+        generationReadyMs,
+        prunaDownloadMs,
+        serverEndToEndMs: generationReadyMs + prunaDownloadMs,
+        browserEndToEndMs: performance.now() - started,
+      };
+      const url = URL.createObjectURL(blob);
+      setVideoResult({ model: config.id, label: config.label, price: config.price ?? 0, status: "succeeded", blob, url, timing: nextTiming });
+      const metadata = { model: config.id, preset: "Video lab", style: "video", subject: videoPrompt.trim(), elements: videoSourceBlob ? "Image-guided video" : "Text-to-video", background: "video", backgroundColor: null, prompt: videoPrompt.trim() };
+      void logRun({ ...metadata, status: "succeeded", ...nextTiming, imageBytes: blob.size, contentType: blob.type }, blob);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Video failed";
+      setVideoResult({ model: config.id, label: config.label, price: config.price ?? 0, status: "failed", error: message });
+      setError(message);
+      void logRun({ model: config.id, preset: "Video lab", style: "video", subject: videoPrompt.trim(), elements: videoSourceBlob ? "Image-guided video" : "Text-to-video", background: "video", prompt: videoPrompt.trim(), status: "failed", error: message });
+    } finally {
+      setVideoRunning(false);
     }
   }
 
@@ -279,19 +563,25 @@ export default function Home() {
     download(new Blob([JSON.stringify({ provider: "pruna", model: "p-image", createdAt: new Date().toISOString(), ...lastRun.current, timingMs: timing }, null, 2)], { type: "application/json" }), `pruna-run-${Date.now()}.json`);
   }
 
-  const shownUrl = preview === "chroma" ? keyedUrl ?? sourceUrl : sourceUrl;
+  const shownUrl = preview === "chroma"
+    ? keyedUrl ?? sourceUrl
+    : preview === "multiply" && multiplyMode !== "source"
+      ? accentUrl ?? sourceUrl
+      : sourceUrl;
+  const selectedGenerationConfig = GENERATION_MODELS.find((model) => model.id === selectedModel)!;
+  const selectedVideoConfig = VIDEO_MODELS.find((model) => model.id === selectedVideoModel)!;
 
   return (
     <main>
       <header className="topbar">
         <div className="brand"><span className="brandMark" aria-hidden="true" /><span>Image speed / quality bench</span></div>
-        <div className="modelChip"><span className="liveDot" aria-hidden="true" />Pruna · p-image</div>
+        <div className="modelChip"><span className="liveDot" aria-hidden="true" />Pruna · {selectedGenerationConfig.label}</div>
       </header>
 
       <section className="intro">
-        <p className="eyebrow">PROMPT BUILDER · RUN LOG ENABLED</p>
-        <h1>Build the subject.<br />Swap the visual language.</h1>
-        <p className="lede">Compare engraving and pixel art, then test CSS blending or export a chroma-keyed transparent PNG.</p>
+        <p className="eyebrow">PRUNA MEDIA LAB · IMAGE · EDIT · VIDEO</p>
+        <h1>One prompt.<br />Every relevant model.</h1>
+        <p className="lede">Compare real browser latency, output quality and current endpoint price, then reuse any saved image for treatments or editing.</p>
       </section>
 
       <section className="workbench">
@@ -313,6 +603,13 @@ export default function Home() {
             </div>
           </div>
 
+          <div className="fieldGroup">
+            <label htmlFor="generation-model">Generation model</label>
+            <select id="generation-model" className="modelSelect" value={selectedModel} onChange={(event) => setSelectedModel(event.target.value as GenerationModelKey)}>
+              {GENERATION_MODELS.map((model) => <option value={model.id} key={model.id}>{model.label} · ${model.price.toFixed(model.price < .001 ? 4 : 3)}</option>)}
+            </select>
+          </div>
+
           <div className="builderFields">
             <label>Subject<input value={subject} onChange={(event) => { setPreset("Custom"); setSubject(event.target.value); }} /></label>
             <label>Concrete elements<textarea value={elements} onChange={(event) => { setPreset("Custom"); setElements(event.target.value); }} /></label>
@@ -328,7 +625,7 @@ export default function Home() {
 
           <details className="promptPreview"><summary>Generated prompt</summary><p>{prompt}</p></details>
 
-          <dl className="settings"><div><dt>Model</dt><dd>p-image</dd></div><div><dt>Aspect</dt><dd>1:1</dd></div><div><dt>Seed</dt><dd>42</dd></div></dl>
+          <dl className="settings"><div><dt>Model</dt><dd>{selectedGenerationConfig.label}</dd></div><div><dt>Aspect</dt><dd>1:1</dd></div><div><dt>Price</dt><dd>${selectedGenerationConfig.price.toFixed(selectedGenerationConfig.price < .001 ? 4 : 3)}</dd></div></dl>
           <button className="generateButton" onClick={generate} disabled={loading || !subject.trim() || !elements.trim()}><span>{loading ? "Generating…" : "Generate test image"}</span><span aria-hidden="true">{loading ? "···" : "→"}</span></button>
           {error && <p className="error" role="alert">{error}</p>}
         </div>
@@ -347,11 +644,11 @@ export default function Home() {
             {multiplyMode !== "source" && <label className="accentField"><span>Accent colour</span><input type="color" value={accentColor} onChange={(event) => setAccentColor(event.target.value.toUpperCase())} /><input aria-label="Accent hex colour" value={accentColor} onChange={(event) => setAccentColor(event.target.value)} /></label>}
           </div>}
           {preview === "chroma" && sourceUrl && <div className="keyControls"><label>Key colour<input type="color" value={keyColor} onChange={(event) => setKeyColor(event.target.value.toUpperCase())} /></label><label>Tolerance <strong>{tolerance}</strong><input type="range" min="8" max="180" value={tolerance} onChange={(event) => setTolerance(Number(event.target.value))} /></label></div>}
-          <div className={`canvas ${loading ? "isLoading" : ""} preview-${preview} ${preview === "multiply" ? `multiply-${multiplyMode}` : ""}`} style={preview === "multiply" && multiplyMode === "background" ? { backgroundColor: accentColor } : undefined}>
-            {shownUrl ? <><img src={shownUrl} alt="Generated benchmark result" />{preview === "multiply" && multiplyMode === "lines" && <span className="inkLayer" style={{ backgroundColor: accentColor }} />}</> : <div className="emptyState"><div className="objectGlyph" aria-hidden="true"><span /><span /><span /></div><p>{loading ? "Pruna is drawing…" : "Your result appears here"}</p></div>}
+          <div className={`canvas ${loading ? "isLoading" : ""} preview-${preview} ${preview === "multiply" ? `multiply-${multiplyMode}` : ""}`}>
+            {shownUrl ? <img src={shownUrl} alt="Generated benchmark result" /> : <div className="emptyState"><div className="objectGlyph" aria-hidden="true"><span /><span /><span /></div><p>{loading ? "Pruna is drawing…" : "Your result appears here"}</p></div>}
           </div>
-          {sourceBlob && <div className="downloadRow"><button onClick={() => download(sourceBlob, `pruna-source-${Date.now()}.jpg`)}>Source image</button>{keyedBlob && <button onClick={() => download(keyedBlob, `pruna-transparent-${Date.now()}.png`)}>Transparent PNG</button>}<button onClick={downloadMetadata}>Metadata</button></div>}
-          {preview === "multiply" && sourceUrl && <p className="treatmentNote">CSS only: preserve source colours, tint the drawing, or use the accent as a background with light lines. The saved source stays unchanged.</p>}
+          {sourceBlob && <div className="downloadRow"><button onClick={() => download(sourceBlob, `pruna-source-${Date.now()}.jpg`)}>Source image</button>{accentBlob && preview === "multiply" && <button onClick={() => download(accentBlob, `pruna-accent-${Date.now()}.png`)}>Accent PNG</button>}{keyedBlob && <button onClick={() => download(keyedBlob, `pruna-transparent-${Date.now()}.png`)}>Transparent PNG</button>}<button onClick={downloadMetadata}>Metadata</button></div>}
+          {preview === "multiply" && sourceUrl && <p className="treatmentNote">Accent lines use the selected colour on a pale tint. Accent background uses the selected colour with lighter same-hue strokes. The saved source stays unchanged.</p>}
           {preview === "chroma" && sourceUrl && <p className="treatmentNote">Pixel removal is real. Adjust the key colour and tolerance, then download the transparent PNG.</p>}
         </div>
       </section>
@@ -363,18 +660,85 @@ export default function Home() {
         <div className="metric"><span>Server end-to-end</span><strong>{timing ? `${(timing.serverEndToEndMs / 1000).toFixed(3)}s` : "—"}</strong><small>API request → image bytes</small></div>
       </section>
 
+      <section className="labSection">
+        <div className="labHeading">
+          <div><p className="eyebrow">SPEED · QUALITY · PRICE</p><h2>Pruna model race lab</h2></div>
+          <div className="choiceRow labTabs" aria-label="Lab mode">
+            <button className={labMode === "generate" ? "isActive" : ""} onClick={() => setLabMode("generate")} type="button">Generate · 8</button>
+            <button className={labMode === "edit" ? "isActive" : ""} onClick={() => setLabMode("edit")} type="button">Edit · 2</button>
+            <button className={labMode === "video" ? "isActive" : ""} onClick={() => setLabMode("video")} type="button">Video · 4</button>
+          </div>
+        </div>
+
+        {labMode === "generate" && <div className="labBody">
+          <div className="labIntroRow">
+            <div><strong>Race all standalone image generators</strong><p>Same square prompt, sequential requests, fastest supported configuration. LoRA endpoints are excluded because they require trained weights.</p></div>
+            <button className="labAction" onClick={() => void runGenerationRace()} disabled={raceRunning || loading}>{raceRunning ? "Race running…" : "Race all 8 · $0.0531"}</button>
+          </div>
+          {generationRace.length > 0 && <div className="raceGrid">
+            {generationRace.map((result) => <article className={`raceCard race-${result.status}`} key={result.model}>
+              <div className="raceMedia">
+                {result.url && result.blob ? <button type="button" onClick={() => applyResult(result.blob!, result.timing!, { model: result.model, preset, style, subject: subject.trim(), elements: elements.trim(), background, backgroundColor, prompt })}><img src={result.url} alt={`${result.label} result`} /><span>Use in treatment panel</span></button> : <div className="racePlaceholder"><span>{result.status === "running" ? "Generating…" : result.status}</span></div>}
+              </div>
+              <div className="raceInfo"><div><h3>{result.label}</h3><span>${result.price.toFixed(result.price < .001 ? 4 : 3)}</span></div>{result.timing ? <dl><div><dt>Browser</dt><dd>{(result.timing.browserEndToEndMs / 1000).toFixed(2)}s</dd></div><div><dt>Server</dt><dd>{(result.timing.serverEndToEndMs / 1000).toFixed(2)}s</dd></div></dl> : <p>{result.error || "Waiting for its turn"}</p>}</div>
+            </article>)}
+          </div>}
+        </div>}
+
+        {labMode === "edit" && <div className="labBody">
+          <div className="editWorkbench">
+            <div className="sourcePicker">
+              <label>Source image<input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) setEditSource(file); }} /></label>
+              {sourceBlob && <button type="button" onClick={() => setEditSource(sourceBlob)}>Use current result</button>}
+              {editSourceUrl ? <img src={editSourceUrl} alt="Edit source" /> : <div className="sourceEmpty">Upload an image<br />or use the current result</div>}
+            </div>
+            <div className="editControls">
+              <label>Edit instruction<textarea value={editPrompt} onChange={(event) => setEditPrompt(event.target.value)} /></label>
+              <label>Editor<select className="modelSelect" value={selectedEditModel} onChange={(event) => setSelectedEditModel(event.target.value as EditModelKey)}>{EDIT_MODELS.map((model) => <option key={model.id} value={model.id}>{model.label} · ${model.price.toFixed(3)}</option>)}</select></label>
+              <div className="editActions"><button className="labAction secondaryAction" disabled={!editSourceBlob || editRunning} onClick={() => void runEditModels(EDIT_MODELS.filter((model) => model.id === selectedEditModel))}>{editRunning ? "Editing…" : "Run selected"}</button><button className="labAction" disabled={!editSourceBlob || editRunning} onClick={() => void runEditModels(EDIT_MODELS)}>{editRunning ? "Race running…" : "Race both · $0.040"}</button></div>
+            </div>
+          </div>
+          {editRace.length > 0 && <div className="raceGrid editRaceGrid">
+            {editRace.map((result) => <article className={`raceCard race-${result.status}`} key={result.model}>
+              <div className="raceMedia">{result.url && result.blob ? <button type="button" onClick={() => applyResult(result.blob!, result.timing!, { model: result.model, preset: "Edit lab", style: "edit", subject: editPrompt, elements: "Uploaded source image", background: "source", prompt: editPrompt })}><img src={result.url} alt={`${result.label} edit`} /><span>Use in treatment panel</span></button> : <div className="racePlaceholder"><span>{result.status === "running" ? "Editing…" : result.status}</span></div>}</div>
+              <div className="raceInfo"><div><h3>{result.label}</h3><span>${result.price.toFixed(3)}</span></div>{result.timing ? <dl><div><dt>Browser</dt><dd>{(result.timing.browserEndToEndMs / 1000).toFixed(2)}s</dd></div><div><dt>Server</dt><dd>{(result.timing.serverEndToEndMs / 1000).toFixed(2)}s</dd></div></dl> : <p>{result.error || "Waiting for its turn"}</p>}</div>
+            </article>)}
+          </div>}
+        </div>}
+
+        {labMode === "video" && <div className="labBody">
+          <div className="videoWorkbench">
+            <div className="videoControls">
+              <label>Video model<select className="modelSelect" value={selectedVideoModel} onChange={(event) => { const next = event.target.value as VideoModelKey; setSelectedVideoModel(next); setVideoPrompt(VIDEO_MODELS.find((model) => model.id === next)!.prompt); }}>{VIDEO_MODELS.map((model) => <option key={model.id} value={model.id}>{model.label} · {model.priceLabel}</option>)}</select></label>
+              <label>Model-aware prompt<textarea value={videoPrompt} onChange={(event) => setVideoPrompt(event.target.value)} /></label>
+              <div className="videoEstimate"><span>{selectedVideoConfig.needsImage ? "Source image required" : selectedVideoConfig.optionalImage ? "Source image optional" : "Text prompt only"}</span><strong>{selectedVideoConfig.priceLabel}</strong></div>
+              <button className="labAction" disabled={videoRunning || !videoPrompt.trim() || (selectedVideoConfig.needsImage && !videoSourceBlob)} onClick={() => void runVideo()}>{videoRunning ? "Generating video…" : `Run ${selectedVideoConfig.label}`}</button>
+            </div>
+            <div className="sourcePicker videoSourcePicker">
+              {(selectedVideoConfig.needsImage || selectedVideoConfig.optionalImage) && <><label>Reference image<input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) setVideoSource(file); }} /></label>{sourceBlob && <button type="button" onClick={() => setVideoSource(sourceBlob)}>Use current result</button>}</>}
+              {videoSourceUrl ? <img src={videoSourceUrl} alt="Video source" /> : <div className="sourceEmpty">{selectedVideoConfig.needsImage ? "Upload a source image" : selectedVideoConfig.optionalImage ? "Optional image reference" : "This model uses text only"}</div>}
+            </div>
+          </div>
+          {videoResult && <article className={`videoResult race-${videoResult.status}`}>
+            <div className="videoResultMedia">{videoResult.url ? <video src={videoResult.url} controls loop playsInline /> : <div className="racePlaceholder"><span>{videoResult.status === "running" ? "Pruna is generating the video…" : videoResult.status}</span></div>}</div>
+            <div className="raceInfo"><div><h3>{videoResult.label}</h3><span>{selectedVideoConfig.priceLabel}</span></div>{videoResult.timing ? <dl><div><dt>Browser end-to-end</dt><dd>{(videoResult.timing.browserEndToEndMs / 1000).toFixed(2)}s</dd></div><div><dt>Download</dt><dd>{(videoResult.timing.prunaDownloadMs / 1000).toFixed(2)}s</dd></div></dl> : <p>{videoResult.error || "Polling generation status. This can take several minutes."}</p>}</div>
+          </article>}
+        </div>}
+        {error && labMode !== "generate" && <p className="labError" role="alert">{error}</p>}
+      </section>
+
       <section className="historySection">
         <div className="historyHeading"><div><p className="eyebrow">DURABLE BENCHMARK LOG</p><h2>Recent generations</h2></div><button onClick={() => void loadRuns()}>Refresh</button></div>
         {runs.length ? <div className="historyGrid" aria-label="Recent generation comparisons">
           {runs.map((run) => <article className="runCard" key={run.id}>
-            {run.imageKey ? <button className="historyImageButton" onClick={() => void showSavedRun(run)} type="button" aria-label={`Load ${run.subject} in the treatment preview`}>
+            {run.imageKey && run.contentType?.startsWith("video/") ? <div className="historyVideo"><video src={`/api/run-image?id=${run.id}`} controls preload="metadata" /></div> : run.imageKey ? <button className="historyImageButton" onClick={() => void showSavedRun(run)} type="button" aria-label={`Load ${run.subject} in the treatment preview`}>
               <img src={`/api/run-image?id=${run.id}`} alt={`${run.style} — ${run.subject}`} loading="lazy" />
               <span>{loadingSavedId === run.id ? "Loading…" : "Load + apply filters"}</span>
             </button> : <div className="missingPreview"><span>Metadata only</span><small>Generated before image saving</small></div>}
             <div className="runCardBody">
               <div className="runCardTop"><span className={`status status-${run.status}`}>{run.status}</span><time>{new Date(`${run.createdAt}Z`).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time></div>
               <h3>{run.subject}</h3>
-              <p>{run.style} · {run.background}{run.preset ? ` · ${run.preset}` : ""}</p>
+              <p>{run.model} · {run.style} · {run.background}{run.preset ? ` · ${run.preset}` : ""}</p>
               <dl><div><dt>Browser</dt><dd>{run.browserEndToEndMs == null ? "—" : `${(run.browserEndToEndMs / 1000).toFixed(2)}s`}</dd></div><div><dt>Server</dt><dd>{run.serverEndToEndMs == null ? "—" : `${(run.serverEndToEndMs / 1000).toFixed(2)}s`}</dd></div></dl>
             </div>
           </article>)}

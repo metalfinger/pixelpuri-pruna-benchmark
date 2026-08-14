@@ -3,6 +3,7 @@ import { getDb } from "../../../db";
 import { generationRuns } from "../../../db/schema";
 
 type RunPayload = {
+  model?: unknown;
   status?: unknown;
   preset?: unknown;
   style?: unknown;
@@ -84,7 +85,7 @@ export async function POST(request: Request) {
       const { env } = await import("cloudflare:workers");
       const bucket = env.BUCKET as unknown as R2Bucket | undefined;
       if (!bucket) throw new Error("Image storage is unavailable.");
-      const extension = image.type === "image/png" ? "png" : image.type === "image/webp" ? "webp" : "jpg";
+      const extension = image.type === "image/png" ? "png" : image.type === "image/webp" ? "webp" : image.type === "video/mp4" ? "mp4" : image.type === "video/webm" ? "webm" : "jpg";
       uploadedKey = `runs/${crypto.randomUUID()}.${extension}`;
       await bucket.put(uploadedKey, await image.arrayBuffer(), {
         httpMetadata: { contentType: image.type || "image/jpeg" },
@@ -96,6 +97,7 @@ export async function POST(request: Request) {
       .insert(generationRuns)
       .values({
         status,
+        model: stringValue(body.model, 100) || "p-image",
         preset: stringValue(body.preset, 60) || null,
         style,
         subject,

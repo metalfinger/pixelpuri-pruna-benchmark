@@ -1,0 +1,1 @@
+ALTER TABLE `generation_runs` ADD `image_key` text;

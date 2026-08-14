@@ -22,5 +22,6 @@ export const generationRuns = sqliteTable("generation_runs", {
   browserEndToEndMs: real("browser_end_to_end_ms"),
   imageBytes: integer("image_bytes"),
   contentType: text("content_type"),
+  imageKey: text("image_key"),
   error: text("error"),
 });

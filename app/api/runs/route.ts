@@ -20,6 +20,11 @@ type RunPayload = {
   error?: unknown;
 };
 
+type R2Bucket = {
+  put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  delete(key: string): Promise<void>;
+};
+
 function stringValue(value: unknown, max = 4000) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
@@ -46,8 +51,24 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  let uploadedKey: string | null = null;
   try {
-    const body = (await request.json()) as RunPayload;
+    const contentType = request.headers.get("content-type") ?? "";
+    let body: RunPayload;
+    let image: File | null = null;
+
+    if (contentType.includes("multipart/form-data")) {
+      const form = await request.formData();
+      const metadata = form.get("metadata");
+      const candidate = form.get("image");
+      if (typeof metadata !== "string") {
+        return Response.json({ error: "Missing run metadata." }, { status: 400 });
+      }
+      body = JSON.parse(metadata) as RunPayload;
+      image = candidate instanceof File ? candidate : null;
+    } else {
+      body = (await request.json()) as RunPayload;
+    }
     const status = stringValue(body.status, 20);
     const style = stringValue(body.style, 40);
     const subject = stringValue(body.subject, 500);
@@ -57,6 +78,17 @@ export async function POST(request: Request) {
 
     if (!status || !style || !subject || !elements || !background || !prompt) {
       return Response.json({ error: "Incomplete run metadata." }, { status: 400 });
+    }
+
+    if (image && image.size) {
+      const { env } = await import("cloudflare:workers");
+      const bucket = env.BUCKET as unknown as R2Bucket | undefined;
+      if (!bucket) throw new Error("Image storage is unavailable.");
+      const extension = image.type === "image/png" ? "png" : image.type === "image/webp" ? "webp" : "jpg";
+      uploadedKey = `runs/${crypto.randomUUID()}.${extension}`;
+      await bucket.put(uploadedKey, await image.arrayBuffer(), {
+        httpMetadata: { contentType: image.type || "image/jpeg" },
+      });
     }
 
     const db = await getDb();
@@ -77,12 +109,22 @@ export async function POST(request: Request) {
         browserEndToEndMs: optionalNumber(body.browserEndToEndMs),
         imageBytes: optionalNumber(body.imageBytes),
         contentType: stringValue(body.contentType, 100) || null,
+        imageKey: uploadedKey,
         error: stringValue(body.error, 1000) || null,
       })
       .returning();
 
     return Response.json({ run }, { status: 201 });
   } catch (cause) {
+    if (uploadedKey) {
+      try {
+        const { env } = await import("cloudflare:workers");
+        const bucket = env.BUCKET as unknown as R2Bucket | undefined;
+        await bucket?.delete(uploadedKey);
+      } catch {
+        // Best-effort cleanup; preserve the original error response.
+      }
+    }
     return Response.json(
       { error: cause instanceof Error ? cause.message : "Could not save run." },
       { status: 500 },

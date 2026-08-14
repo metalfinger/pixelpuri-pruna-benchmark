@@ -1,10 +1,12 @@
 "use client";
+/* eslint-disable react-hooks/set-state-in-effect, react-hooks/purity, @next/next/no-img-element */
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
 type StyleKey = "engraving" | "pixel";
 type BackgroundKey = "minimal" | "solid" | "blob";
 type PreviewKey = "original" | "multiply" | "chroma";
+type MultiplyMode = "source" | "lines" | "background";
 
 type Timing = {
   generationReadyMs: number;
@@ -23,7 +25,14 @@ type Run = {
   background: string;
   browserEndToEndMs: number | null;
   serverEndToEndMs: number | null;
+  generationReadyMs: number | null;
+  prunaDownloadMs: number | null;
   imageBytes: number | null;
+  imageKey: string | null;
+  contentType: string | null;
+  prompt: string;
+  elements: string;
+  backgroundColor: string | null;
 };
 
 const PRESETS = [
@@ -108,6 +117,8 @@ export default function Home() {
   const [background, setBackground] = useState<BackgroundKey>("minimal");
   const [backgroundColor, setBackgroundColor] = useState("#78F28A");
   const [preview, setPreview] = useState<PreviewKey>("original");
+  const [multiplyMode, setMultiplyMode] = useState<MultiplyMode>("lines");
+  const [accentColor, setAccentColor] = useState("#C55A3D");
   const [keyColor, setKeyColor] = useState("#78F28A");
   const [tolerance, setTolerance] = useState(82);
   const [sourceBlob, setSourceBlob] = useState<Blob | null>(null);
@@ -118,8 +129,10 @@ export default function Home() {
   const [runs, setRuns] = useState<Run[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadingSavedId, setLoadingSavedId] = useState<number | null>(null);
   const lastRun = useRef<Record<string, unknown> | null>(null);
   const sourceUrlRef = useRef<string | null>(null);
+  const outputRef = useRef<HTMLDivElement | null>(null);
 
   const prompt = useMemo(
     () => buildPrompt(style, subject.trim(), elements.trim(), background, backgroundColor),
@@ -162,13 +175,59 @@ export default function Home() {
     setElements(next.elements);
   }
 
-  async function logRun(payload: Record<string, unknown>) {
-    await fetch("/api/runs", {
+  async function logRun(payload: Record<string, unknown>, image?: Blob) {
+    const request = image ? (() => {
+      const form = new FormData();
+      form.append("metadata", JSON.stringify(payload));
+      form.append("image", image, `pruna-${Date.now()}.${image.type === "image/png" ? "png" : image.type === "image/webp" ? "webp" : "jpg"}`);
+      return { method: "POST", body: form };
+    })() : {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    }).catch(() => null);
+    };
+    await fetch("/api/runs", request).catch(() => null);
     await loadRuns();
+  }
+
+  async function showSavedRun(run: Run) {
+    if (!run.imageKey || loadingSavedId !== null) return;
+    setLoadingSavedId(run.id);
+    setError(null);
+    try {
+      const response = await fetch(`/api/run-image?id=${run.id}`);
+      if (!response.ok) throw new Error("Could not load this saved image.");
+      const blob = await response.blob();
+      const nextUrl = URL.createObjectURL(blob);
+      if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
+      sourceUrlRef.current = nextUrl;
+      setSourceBlob(blob);
+      setSourceUrl(nextUrl);
+      setPreview("original");
+      setKeyColor(run.backgroundColor || backgroundColor);
+      lastRun.current = {
+        preset: run.preset,
+        style: run.style,
+        subject: run.subject,
+        elements: run.elements,
+        background: run.background,
+        backgroundColor: run.backgroundColor,
+        prompt: run.prompt,
+      };
+      if (run.generationReadyMs != null && run.prunaDownloadMs != null && run.serverEndToEndMs != null && run.browserEndToEndMs != null) {
+        setTiming({
+          generationReadyMs: run.generationReadyMs,
+          prunaDownloadMs: run.prunaDownloadMs,
+          serverEndToEndMs: run.serverEndToEndMs,
+          browserEndToEndMs: run.browserEndToEndMs,
+        });
+      }
+      outputRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load this saved image.");
+    } finally {
+      setLoadingSavedId(null);
+    }
   }
 
   async function generate() {
@@ -205,7 +264,7 @@ export default function Home() {
       setTiming(nextTiming);
       setKeyColor(backgroundColor);
       setPreview(background === "solid" ? "chroma" : "original");
-      void logRun({ ...runBase, status: "succeeded", ...nextTiming, imageBytes: blob.size, contentType: blob.type });
+      void logRun({ ...runBase, status: "succeeded", ...nextTiming, imageBytes: blob.size, contentType: blob.type }, blob);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Generation failed";
       setError(message);
@@ -274,17 +333,25 @@ export default function Home() {
           {error && <p className="error" role="alert">{error}</p>}
         </div>
 
-        <div className="outputPanel">
+        <div className="outputPanel" ref={outputRef}>
           <div className="panelHeading"><span>Output treatment</span><span>{sourceUrl ? "ready" : "waiting"}</span></div>
           <div className="choiceRow treatmentRow">
             {(["original", "multiply", "chroma"] as PreviewKey[]).map((item) => <button className={preview === item ? "isActive" : ""} disabled={!sourceUrl} key={item} onClick={() => setPreview(item)} type="button">{item}</button>)}
           </div>
+          {preview === "multiply" && sourceUrl && <div className="multiplyControls">
+            <div className="choiceRow threeUp" aria-label="Multiply colour mode">
+              <button className={multiplyMode === "source" ? "isActive" : ""} onClick={() => setMultiplyMode("source")} type="button">Original colours</button>
+              <button className={multiplyMode === "lines" ? "isActive" : ""} onClick={() => setMultiplyMode("lines")} type="button">Accent lines</button>
+              <button className={multiplyMode === "background" ? "isActive" : ""} onClick={() => setMultiplyMode("background")} type="button">Accent background</button>
+            </div>
+            {multiplyMode !== "source" && <label className="accentField"><span>Accent colour</span><input type="color" value={accentColor} onChange={(event) => setAccentColor(event.target.value.toUpperCase())} /><input aria-label="Accent hex colour" value={accentColor} onChange={(event) => setAccentColor(event.target.value)} /></label>}
+          </div>}
           {preview === "chroma" && sourceUrl && <div className="keyControls"><label>Key colour<input type="color" value={keyColor} onChange={(event) => setKeyColor(event.target.value.toUpperCase())} /></label><label>Tolerance <strong>{tolerance}</strong><input type="range" min="8" max="180" value={tolerance} onChange={(event) => setTolerance(Number(event.target.value))} /></label></div>}
-          <div className={`canvas ${loading ? "isLoading" : ""} preview-${preview}`}>
-            {shownUrl ? <><img src={shownUrl} alt="Generated benchmark result" />{preview === "multiply" && <span className="inkLayer" />}</> : <div className="emptyState"><div className="objectGlyph" aria-hidden="true"><span /><span /><span /></div><p>{loading ? "Pruna is drawing…" : "Your result appears here"}</p></div>}
+          <div className={`canvas ${loading ? "isLoading" : ""} preview-${preview} ${preview === "multiply" ? `multiply-${multiplyMode}` : ""}`} style={preview === "multiply" && multiplyMode === "background" ? { backgroundColor: accentColor } : undefined}>
+            {shownUrl ? <><img src={shownUrl} alt="Generated benchmark result" />{preview === "multiply" && multiplyMode === "lines" && <span className="inkLayer" style={{ backgroundColor: accentColor }} />}</> : <div className="emptyState"><div className="objectGlyph" aria-hidden="true"><span /><span /><span /></div><p>{loading ? "Pruna is drawing…" : "Your result appears here"}</p></div>}
           </div>
           {sourceBlob && <div className="downloadRow"><button onClick={() => download(sourceBlob, `pruna-source-${Date.now()}.jpg`)}>Source image</button>{keyedBlob && <button onClick={() => download(keyedBlob, `pruna-transparent-${Date.now()}.png`)}>Transparent PNG</button>}<button onClick={downloadMetadata}>Metadata</button></div>}
-          {preview === "multiply" && sourceUrl && <p className="treatmentNote">CSS only: grayscale + contrast + multiply + ink tint. The source file stays unchanged.</p>}
+          {preview === "multiply" && sourceUrl && <p className="treatmentNote">CSS only: preserve source colours, tint the drawing, or use the accent as a background with light lines. The saved source stays unchanged.</p>}
           {preview === "chroma" && sourceUrl && <p className="treatmentNote">Pixel removal is real. Adjust the key colour and tolerance, then download the transparent PNG.</p>}
         </div>
       </section>
@@ -298,10 +365,20 @@ export default function Home() {
 
       <section className="historySection">
         <div className="historyHeading"><div><p className="eyebrow">DURABLE BENCHMARK LOG</p><h2>Recent generations</h2></div><button onClick={() => void loadRuns()}>Refresh</button></div>
-        <div className="historyTable" role="table" aria-label="Recent generation runs">
-          <div className="historyRow historyLabels" role="row"><span>Time</span><span>Style / subject</span><span>Background</span><span>Browser</span><span>Server</span><span>Status</span></div>
-          {runs.length ? runs.map((run) => <div className="historyRow" role="row" key={run.id}><span>{new Date(`${run.createdAt}Z`).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span><span><strong>{run.style}</strong>{run.subject}</span><span>{run.background}</span><span>{run.browserEndToEndMs == null ? "—" : `${(run.browserEndToEndMs / 1000).toFixed(2)}s`}</span><span>{run.serverEndToEndMs == null ? "—" : `${(run.serverEndToEndMs / 1000).toFixed(2)}s`}</span><span className={`status status-${run.status}`}>{run.status}</span></div>) : <p className="noRuns">No persisted runs yet. Your next live generation will appear here.</p>}
-        </div>
+        {runs.length ? <div className="historyGrid" aria-label="Recent generation comparisons">
+          {runs.map((run) => <article className="runCard" key={run.id}>
+            {run.imageKey ? <button className="historyImageButton" onClick={() => void showSavedRun(run)} type="button" aria-label={`Load ${run.subject} in the treatment preview`}>
+              <img src={`/api/run-image?id=${run.id}`} alt={`${run.style} — ${run.subject}`} loading="lazy" />
+              <span>{loadingSavedId === run.id ? "Loading…" : "Load + apply filters"}</span>
+            </button> : <div className="missingPreview"><span>Metadata only</span><small>Generated before image saving</small></div>}
+            <div className="runCardBody">
+              <div className="runCardTop"><span className={`status status-${run.status}`}>{run.status}</span><time>{new Date(`${run.createdAt}Z`).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time></div>
+              <h3>{run.subject}</h3>
+              <p>{run.style} · {run.background}{run.preset ? ` · ${run.preset}` : ""}</p>
+              <dl><div><dt>Browser</dt><dd>{run.browserEndToEndMs == null ? "—" : `${(run.browserEndToEndMs / 1000).toFixed(2)}s`}</dd></div><div><dt>Server</dt><dd>{run.serverEndToEndMs == null ? "—" : `${(run.serverEndToEndMs / 1000).toFixed(2)}s`}</dd></div></dl>
+            </div>
+          </article>)}
+        </div> : <p className="noRuns">No persisted runs yet. Your next live generation will appear here.</p>}
       </section>
     </main>
   );

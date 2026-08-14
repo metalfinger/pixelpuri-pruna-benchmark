@@ -25,11 +25,26 @@ const MODEL_CONFIGS = {
   },
   "wan-image-small": {
     header: "wan-image-small",
-    input: (prompt: string) => ({ prompt, aspect_ratio: "1:1" }),
+    input: (prompt: string) => ({
+      prompt,
+      aspect_ratio: "1:1",
+      juiced: true,
+      output_format: "jpg",
+      output_quality: 80,
+    }),
   },
   "z-image-turbo": {
     header: "z-image-turbo",
-    input: (prompt: string) => ({ prompt, aspect_ratio: "1:1" }),
+    input: (prompt: string) => ({
+      prompt,
+      width: 1024,
+      height: 1024,
+      num_inference_steps: 8,
+      guidance_scale: 0,
+      go_fast: true,
+      output_format: "jpg",
+      output_quality: 80,
+    }),
   },
   "qwen-image": {
     header: "qwen-image",
@@ -86,12 +101,13 @@ export async function POST(request: Request) {
 
   try {
     const config = MODEL_CONFIGS[model];
+    const useAsync = model === "wan-image-small";
     const generationResponse = await fetch(PRUNA_API_URL, {
       method: "POST",
       headers: {
         apikey: apiKey,
         Model: config.header,
-        "Try-Sync": "true",
+        ...(useAsync ? {} : { "Try-Sync": "true" }),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ input: config.input(prompt) }),
@@ -100,10 +116,19 @@ export async function POST(request: Request) {
     const generationBody = (await generationResponse.json()) as {
       status?: string;
       generation_url?: string;
+      id?: string;
+      get_url?: string;
       error?: unknown;
       message?: unknown;
     };
     const generationReadyMs = performance.now() - totalStart;
+
+    if (generationResponse.ok && generationBody.id) {
+      return Response.json(
+        { id: generationBody.id, submissionMs: generationReadyMs },
+        { status: 202, headers: { "Cache-Control": "no-store" } },
+      );
+    }
 
     if (
       !generationResponse.ok ||

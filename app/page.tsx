@@ -316,6 +316,42 @@ export default function Home() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ prompt: promptText, model }),
     });
+    if (response.status === 202) {
+      const submission = await response.json() as { id?: string; submissionMs?: number };
+      if (!submission.id) throw new Error("Pruna queued the image without a prediction id.");
+
+      let generationReadyMs = 0;
+      const deadline = performance.now() + 5 * 60 * 1000;
+      while (performance.now() < deadline) {
+        await wait(750);
+        const statusResponse = await fetch(`/api/generate/status?id=${encodeURIComponent(submission.id)}`, { cache: "no-store" });
+        const status = await statusResponse.json().catch(() => null) as { status?: string; ready?: boolean; error?: unknown } | null;
+        if (!statusResponse.ok) throw new Error(typeof status?.error === "string" ? status.error : `Status check failed (${statusResponse.status})`);
+        if (status?.status === "failed") throw new Error(typeof status.error === "string" ? status.error : "Pruna image generation failed.");
+        if (status?.ready) {
+          generationReadyMs = performance.now() - browserStart;
+          break;
+        }
+      }
+      if (!generationReadyMs) throw new Error("Pruna image generation timed out after 5 minutes.");
+
+      const fileResponse = await fetch(`/api/generate/file?id=${encodeURIComponent(submission.id)}`, { cache: "no-store" });
+      if (!fileResponse.ok) {
+        const detail = await fileResponse.json().catch(() => null);
+        throw new Error(detail?.error || `Image download failed (${fileResponse.status})`);
+      }
+      const blob = await fileResponse.blob();
+      const browserEndToEndMs = performance.now() - browserStart;
+      return {
+        blob,
+        timing: {
+          generationReadyMs,
+          prunaDownloadMs: Number(fileResponse.headers.get("X-Pruna-Download-Ms")),
+          serverEndToEndMs: browserEndToEndMs,
+          browserEndToEndMs,
+        } satisfies Timing,
+      };
+    }
     if (!response.ok) {
       const detail = await response.json().catch(() => null);
       throw new Error(detail?.detail ? `${detail.error}: ${String(detail.detail)}` : detail?.error || `Generation failed (${response.status})`);

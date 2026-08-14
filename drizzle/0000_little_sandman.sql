@@ -1,0 +1,23 @@
+CREATE TABLE `generation_runs` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`created_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
+	`status` text NOT NULL,
+	`provider` text DEFAULT 'pruna' NOT NULL,
+	`model` text DEFAULT 'p-image' NOT NULL,
+	`preset` text,
+	`style` text NOT NULL,
+	`subject` text NOT NULL,
+	`elements` text NOT NULL,
+	`background` text NOT NULL,
+	`background_color` text,
+	`prompt` text NOT NULL,
+	`aspect_ratio` text DEFAULT '1:1' NOT NULL,
+	`seed` integer DEFAULT 42 NOT NULL,
+	`generation_ready_ms` real,
+	`pruna_download_ms` real,
+	`server_end_to_end_ms` real,
+	`browser_end_to_end_ms` real,
+	`image_bytes` integer,
+	`content_type` text,
+	`error` text
+);

@@ -10,7 +10,7 @@ const MODEL_CONFIGS = {
     input: (prompt: string) => ({
       prompt,
       aspect_ratio: "1:1",
-      thinking: "very_low",
+      thinking: "very low",
       image_size: "1K",
       prompt_upsampling: false,
     }),

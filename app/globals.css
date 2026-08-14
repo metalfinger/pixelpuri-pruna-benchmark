@@ -6,7 +6,7 @@ html { background:var(--paper); }
 body { margin:0; color:var(--ink); background:linear-gradient(rgba(17,17,15,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(17,17,15,.035) 1px,transparent 1px),var(--paper); background-size:32px 32px; font-family:Arial,Helvetica,sans-serif; }
 button,input,textarea { font:inherit; }
 button,a { -webkit-tap-highlight-color:transparent; }
-main { min-height:100vh; padding:0 42px 60px; }
+main { width:min(100%,1480px); min-height:100vh; margin:0 auto; padding:0 42px 60px; }
 .topbar { min-height:74px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--ink); font:700 12px/1 var(--font-geist-mono),monospace; letter-spacing:.08em; text-transform:uppercase; }
 .brand,.modelChip { display:flex; align-items:center; gap:10px; }
 .brandMark { width:14px; height:14px; border:2px solid var(--ink); border-radius:50%; }

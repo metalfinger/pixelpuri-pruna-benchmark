@@ -4,8 +4,7 @@ const VIDEO_CONFIGS = {
   "p-video": (prompt: string, image?: string) => ({ prompt, duration: 5, resolution: "720p", draft: true, aspect_ratio: "16:9", ...(image ? { image } : {}) }),
   "wan-t2v": (prompt: string, _image?: string) => ({ prompt, num_frames: 81, resolution: "480p", aspect_ratio: "16:9", frames_per_second: 16, go_fast: true, interpolate_output: true }),
   "vace": (prompt: string, image?: string) => ({ prompt, size: "832*480", frame_num: 81, speed_mode: "Extra Juiced 🚀 (even more speed)", sample_steps: 30, seed: 42, ...(image ? { src_ref_images: [image] } : {}) }),
-  // PixelPuri loops use the approved still for both endpoints.
-  "wan-i2v": (prompt: string, image?: string) => ({ prompt, image, last_image: image, num_frames: 81, resolution: "480p", frames_per_second: 16, go_fast: true, interpolate_output: false }),
+  "wan-i2v": (prompt: string, image?: string) => ({ prompt, image, num_frames: 81, resolution: "480p", frames_per_second: 16, go_fast: true, interpolate_output: false }),
 } as const;
 
 type VideoModel = keyof typeof VIDEO_CONFIGS;

@@ -7,7 +7,7 @@ type StyleKey = "engraving" | "pixel";
 type BackgroundKey = "minimal" | "solid" | "blob";
 type PreviewKey = "original" | "multiply" | "chroma";
 type MultiplyMode = "source" | "lines" | "background";
-type LabMode = "generate" | "edit" | "video";
+type LabMode = "generate" | "edit" | "video" | "pixelpuri";
 type RaceStatus = "queued" | "running" | "succeeded" | "failed";
 
 const GENERATION_MODELS = [
@@ -703,6 +703,7 @@ export default function Home() {
             <button className={labMode === "generate" ? "isActive" : ""} onClick={() => setLabMode("generate")} type="button">Generate · 8</button>
             <button className={labMode === "edit" ? "isActive" : ""} onClick={() => setLabMode("edit")} type="button">Edit · 2</button>
             <button className={labMode === "video" ? "isActive" : ""} onClick={() => setLabMode("video")} type="button">Video · 4</button>
+            <button className={labMode === "pixelpuri" ? "isActive" : ""} onClick={() => { setLabMode("pixelpuri"); setSelectedVideoModel("wan-i2v"); }} type="button">PixelPuri Flow</button>
           </div>
         </div>
 
@@ -759,6 +760,13 @@ export default function Home() {
             <div className="videoResultMedia">{videoResult.url ? <video src={videoResult.url} controls loop playsInline /> : <div className="racePlaceholder"><span>{videoResult.status === "running" ? "Pruna is generating the video…" : videoResult.status}</span></div>}</div>
             <div className="raceInfo"><div><h3>{videoResult.label}</h3><span>{selectedVideoConfig.priceLabel}</span></div>{videoResult.timing ? <dl><div><dt>Browser end-to-end</dt><dd>{(videoResult.timing.browserEndToEndMs / 1000).toFixed(2)}s</dd></div><div><dt>Download</dt><dd>{(videoResult.timing.prunaDownloadMs / 1000).toFixed(2)}s</dd></div></dl> : <p>{videoResult.error || "Polling generation status. This can take several minutes."}</p>}</div>
           </article>}
+        </div>}
+        {labMode === "pixelpuri" && <div className="labBody">
+          <div className="labControls"><div className="eyebrow">1 · Upload → 2 · edit approved still</div><label>Source image<input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) { setEditSource(file); setVideoSource(file); } }} /></label>{sourceBlob && <button type="button" onClick={() => { setEditSource(sourceBlob); setVideoSource(sourceBlob); }}>Use current generated image</button>}<label>Edit instruction<textarea value={editPrompt} onChange={(event) => setEditPrompt(event.target.value)} /></label><button className="labAction" disabled={!editSourceBlob || editRunning} onClick={() => void runEditModels(EDIT_MODELS.filter((model) => model.id === "p-image-edit"))}>{editRunning ? "Editing…" : "Edit with P-Image"}</button></div>
+          <div className="sourcePicker">{editSourceUrl ? <img src={editSourceUrl} alt="PixelPuri source" /> : <div className="sourceEmpty">Upload a still to begin</div>}<p>Use the approved edited still as both first and last frame for a loop.</p></div>
+          {editRace.filter((result) => result.status === "succeeded").map((result) => <article className="raceCard" key={result.model}><div className="raceMedia"><img src={result.url} alt="Edited still" /></div><div className="raceInfo"><h3>3 · Approved edited still</h3><button className="labAction" onClick={() => { setVideoSource(result.blob!); setSelectedVideoModel("wan-i2v"); }}>Use as first + last frame</button></div></article>)}
+          <div className="labControls"><div className="eyebrow">4 · Generate seamless Wan loop</div><label>Motion prompt<textarea value={videoPrompt} onChange={(event) => setVideoPrompt(event.target.value)} /></label><button className="labAction" disabled={videoRunning || !videoSourceBlob || !videoPrompt.trim()} onClick={() => void runVideo()}>{videoRunning ? "Generating loop…" : "Generate Wan loop"}</button></div>
+          <div className="sourcePicker">{videoSourceUrl ? <img src={videoSourceUrl} alt="Loop frame" /> : <div className="sourceEmpty">Approve an edit or upload a frame</div>}{videoResult?.url && <video src={videoResult.url} controls loop playsInline />}</div>
         </div>}
         {error && labMode !== "generate" && <p className="labError" role="alert">{error}</p>}
       </section>

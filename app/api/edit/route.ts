@@ -1,7 +1,7 @@
 const PRUNA_API_URL = "https://api.pruna.ai/v1";
 
 const EDIT_CONFIGS = {
-  "p-image-edit": (image: string, prompt: string) => ({ images: [image], prompt, aspect_ratio: "1:1" }),
+  "p-image-edit": (images: string[], prompt: string) => ({ images, reference_image: "1", prompt, aspect_ratio: "3:4", seed: 42 }),
   "qwen-image-edit-plus": (image: string, prompt: string) => ({ image, prompt, aspect_ratio: "1:1", go_fast: true, output_format: "jpg", output_quality: 95 }),
 } as const;
 
@@ -16,25 +16,24 @@ export async function POST(request: Request) {
     const form = await request.formData();
     const modelValue = form.get("model");
     const promptValue = form.get("prompt");
-    const image = form.get("image");
+    const images = form.getAll("image").filter((value): value is File => value instanceof File && value.size > 0);
     if (typeof modelValue !== "string" || !(modelValue in EDIT_CONFIGS)) return Response.json({ error: "Unknown edit model." }, { status: 400 });
     if (typeof promptValue !== "string" || !promptValue.trim()) return Response.json({ error: "An edit prompt is required." }, { status: 400 });
-    if (!(image instanceof File) || !image.size || !image.type.startsWith("image/")) return Response.json({ error: "A source image is required." }, { status: 400 });
-
-    const uploadForm = new FormData();
-    uploadForm.append("content", image, image.name || "source.jpg");
-    const uploadResponse = await fetch(`${PRUNA_API_URL}/files`, { method: "POST", headers: { apikey: apiKey }, body: uploadForm });
-    const uploadBody = await uploadResponse.json() as { urls?: { get?: string }; error?: unknown; message?: unknown };
-    if (!uploadResponse.ok || !uploadBody.urls?.get) {
-      return Response.json({ error: "Pruna image upload failed.", detail: uploadBody.error ?? uploadBody.message }, { status: uploadResponse.status || 502 });
-    }
+    if (!images.length || images.length > 5 || images.some((image) => !image.type.startsWith("image/"))) return Response.json({ error: "Provide one to five source images." }, { status: 400 });
+    const uploaded = await Promise.all(images.map(async (image) => {
+      const uploadForm = new FormData(); uploadForm.append("content", image, image.name || "source.jpg");
+      const response = await fetch(`${PRUNA_API_URL}/files`, { method: "POST", headers: { apikey: apiKey }, body: uploadForm });
+      const body = await response.json() as { urls?: { get?: string }; error?: unknown; message?: unknown };
+      if (!response.ok || !body.urls?.get) throw new Error(`Pruna image upload failed: ${String(body.error ?? body.message ?? response.status)}`);
+      return body.urls.get;
+    }));
 
     const generationStart = performance.now();
     const model = modelValue as EditModel;
     const generationResponse = await fetch(`${PRUNA_API_URL}/predictions`, {
       method: "POST",
       headers: { apikey: apiKey, Model: model, "Try-Sync": "true", "Content-Type": "application/json" },
-      body: JSON.stringify({ input: EDIT_CONFIGS[model](uploadBody.urls.get, promptValue.trim()) }),
+      body: JSON.stringify({ input: model === "p-image-edit" ? EDIT_CONFIGS[model](uploaded, promptValue.trim()) : EDIT_CONFIGS[model](uploaded[0], promptValue.trim()) }),
     });
     const generationBody = await generationResponse.json() as { status?: string; generation_url?: string; error?: unknown; message?: unknown };
     const generationReadyMs = performance.now() - generationStart;

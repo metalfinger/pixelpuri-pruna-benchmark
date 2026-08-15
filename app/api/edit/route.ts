@@ -2,7 +2,7 @@ const PRUNA_API_URL = "https://api.pruna.ai/v1";
 
 const EDIT_CONFIGS = {
   "p-image-edit": (images: string[], prompt: string) => ({ images, reference_image: "1", prompt, aspect_ratio: "3:4", seed: 42 }),
-  "qwen-image-edit-plus": (image: string, prompt: string) => ({ image, prompt, aspect_ratio: "1:1", go_fast: true, output_format: "jpg", output_quality: 95 }),
+  "qwen-image-edit-plus": (image: string, prompt: string) => ({ images: [image], prompt, aspect_ratio: "3:4", go_fast: true, output_format: "jpg", output_quality: 95 }),
 } as const;
 
 type EditModel = keyof typeof EDIT_CONFIGS;

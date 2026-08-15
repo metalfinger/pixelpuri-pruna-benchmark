@@ -7,7 +7,8 @@ type StyleKey = "engraving" | "pixel";
 type BackgroundKey = "minimal" | "solid" | "blob";
 type PreviewKey = "original" | "multiply" | "chroma";
 type MultiplyMode = "source" | "lines" | "background";
-type LabMode = "generate" | "edit" | "video" | "pixelpuri";
+type LabMode = "generate" | "edit" | "video";
+type AppMode = "benchmark" | "pixelpuri";
 type RaceStatus = "queued" | "running" | "succeeded" | "failed";
 
 const GENERATION_MODELS = [
@@ -214,6 +215,7 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [loadingSavedId, setLoadingSavedId] = useState<number | null>(null);
   const [labMode, setLabMode] = useState<LabMode>("generate");
+  const [appMode, setAppMode] = useState<AppMode>("benchmark");
   const [generationRace, setGenerationRace] = useState<RaceResult[]>([]);
   const [raceRunning, setRaceRunning] = useState(false);
   const [editSourceBlob, setEditSourceBlob] = useState<Blob | null>(null);
@@ -529,6 +531,7 @@ export default function Home() {
     }
 
     if (fastest) applyResult(fastest.blob, fastest.timing, fastest.metadata);
+    if (fastest && appMode === "pixelpuri") setVideoSource(fastest.blob);
     setEditRunning(false);
     void Promise.all(completed.map((item) => logRun(item.payload, item.blob, false))).then(loadRuns);
   }
@@ -537,6 +540,11 @@ export default function Home() {
     if (videoSourceUrl) URL.revokeObjectURL(videoSourceUrl);
     setVideoSourceBlob(blob);
     setVideoSourceUrl(URL.createObjectURL(blob));
+  }
+
+  function setPixelPuriSource(blob: Blob) {
+    setEditSource(blob);
+    setVideoSource(blob);
   }
 
   async function runVideo() {
@@ -611,9 +619,24 @@ export default function Home() {
     <main>
       <header className="topbar">
         <div className="brand"><span className="brandMark" aria-hidden="true" /><span>Image speed / quality bench</span></div>
-        <div className="modelChip"><span className="liveDot" aria-hidden="true" />Pruna · {selectedGenerationConfig.label}</div>
+        <nav className="topTabs" aria-label="Application mode">
+          <button className={appMode === "benchmark" ? "isActive" : ""} onClick={() => setAppMode("benchmark")} type="button">Benchmark</button>
+          <button className={appMode === "pixelpuri" ? "isActive" : ""} onClick={() => { setAppMode("pixelpuri"); setSelectedVideoModel("wan-i2v"); setVideoPrompt(VIDEO_MODELS.find((model) => model.id === "wan-i2v")!.prompt); }} type="button">PixelPuri workflow</button>
+        </nav>
+        <div className="modelChip"><span className="liveDot" aria-hidden="true" />Pruna · live</div>
       </header>
 
+      {appMode === "pixelpuri" && <section className="pixelPuriFlow">
+        <div className="pixelPuriHeading"><div><p className="eyebrow">PIXELPURI · REFERENCE-GUIDED EDIT · VIDEO</p><h1>One still. One clean loop.</h1></div><p>Upload the PixelPuri still, edit against that exact reference, then use the approved edit as Wan’s first and last frame.</p></div>
+        <div className="pixelPuriGrid">
+          <section className="flowStep"><div className="flowStepHeading"><span>1</span><div><strong>Reference image</strong><small>Uploaded to Pruna with your edit.</small></div></div><label className="uploadButton">Upload PixelPuri image<input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) { setPixelPuriSource(file); event.target.value = ""; } }} /></label>{sourceBlob && <button className="textAction" type="button" onClick={() => setPixelPuriSource(sourceBlob)}>Use benchmark result</button>}<div className="flowPreview">{editSourceUrl ? <img src={editSourceUrl} alt="Uploaded PixelPuri reference" /> : <div className="sourceEmpty">Upload a square still</div>}</div></section>
+          <section className="flowStep"><div className="flowStepHeading"><span>2</span><div><strong>P-Image edit</strong><small>Prompt plus reference are sent together.</small></div></div><label className="flowLabel">PixelPuri edit prompt<textarea value={editPrompt} onChange={(event) => setEditPrompt(event.target.value)} /></label><button className="textAction" type="button" onClick={() => setEditPrompt(`Use the uploaded PixelPuri image as the exact visual reference. Preserve its subject, centered square composition, minimal ${style === "pixel" ? "pixel-art" : "line-art"} style, and identity. ${prompt}`)}>Use current PixelPuri prompt</button><button className="labAction" disabled={!editSourceBlob || !editPrompt.trim() || editRunning} onClick={() => void runEditModels(EDIT_MODELS.filter((model) => model.id === "p-image-edit"))}>{editRunning ? "Editing…" : "Edit reference"}</button><div className="flowPreview">{editRace.find((result) => result.status === "succeeded")?.url ? <img src={editRace.find((result) => result.status === "succeeded")!.url} alt="P-Image edited still" /> : <div className="sourceEmpty">Edited still appears here</div>}</div></section>
+          <section className="flowStep"><div className="flowStepHeading"><span>3</span><div><strong>Wan seamless loop</strong><small>Approved edit is both first and last frame.</small></div></div><label className="flowLabel">Motion prompt<textarea value={videoPrompt} onChange={(event) => setVideoPrompt(event.target.value)} /></label><button className="labAction" disabled={videoRunning || !videoSourceBlob || !videoPrompt.trim()} onClick={() => void runVideo()}>{videoRunning ? "Generating loop…" : "Generate Wan loop"}</button><div className="flowPreview flowVideo">{videoResult?.url ? <video src={videoResult.url} controls loop playsInline /> : videoSourceUrl ? <img src={videoSourceUrl} alt="Wan first and last frame" /> : <div className="sourceEmpty">Approve an edit first</div>}</div></section>
+        </div>
+        {error && <p className="labError" role="alert">{error}</p>}
+      </section>}
+
+      {appMode === "benchmark" && <>
       <section className="intro">
         <p className="eyebrow">PRUNA MEDIA LAB · IMAGE · EDIT · VIDEO</p>
         <h1>One prompt.<br />Every relevant model.</h1>
@@ -703,7 +726,7 @@ export default function Home() {
             <button className={labMode === "generate" ? "isActive" : ""} onClick={() => setLabMode("generate")} type="button">Generate · 8</button>
             <button className={labMode === "edit" ? "isActive" : ""} onClick={() => setLabMode("edit")} type="button">Edit · 2</button>
             <button className={labMode === "video" ? "isActive" : ""} onClick={() => setLabMode("video")} type="button">Video · 4</button>
-            <button className={labMode === "pixelpuri" ? "isActive" : ""} onClick={() => { setLabMode("pixelpuri"); setSelectedVideoModel("wan-i2v"); }} type="button">PixelPuri Flow</button>
+            <button onClick={() => { setAppMode("pixelpuri"); setSelectedVideoModel("wan-i2v"); setVideoPrompt(VIDEO_MODELS.find((model) => model.id === "wan-i2v")!.prompt); }} type="button">PixelPuri Flow</button>
           </div>
         </div>
 
@@ -761,7 +784,7 @@ export default function Home() {
             <div className="raceInfo"><div><h3>{videoResult.label}</h3><span>{selectedVideoConfig.priceLabel}</span></div>{videoResult.timing ? <dl><div><dt>Browser end-to-end</dt><dd>{(videoResult.timing.browserEndToEndMs / 1000).toFixed(2)}s</dd></div><div><dt>Download</dt><dd>{(videoResult.timing.prunaDownloadMs / 1000).toFixed(2)}s</dd></div></dl> : <p>{videoResult.error || "Polling generation status. This can take several minutes."}</p>}</div>
           </article>}
         </div>}
-        {labMode === "pixelpuri" && <div className="labBody">
+        {false && <div className="labBody">
           <div className="labControls"><div className="eyebrow">1 · Upload → 2 · edit approved still</div><label>Source image<input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) { setEditSource(file); setVideoSource(file); } }} /></label>{sourceBlob && <button type="button" onClick={() => { setEditSource(sourceBlob); setVideoSource(sourceBlob); }}>Use current generated image</button>}<label>Edit instruction<textarea value={editPrompt} onChange={(event) => setEditPrompt(event.target.value)} /></label><button className="labAction" disabled={!editSourceBlob || editRunning} onClick={() => void runEditModels(EDIT_MODELS.filter((model) => model.id === "p-image-edit"))}>{editRunning ? "Editing…" : "Edit with P-Image"}</button></div>
           <div className="sourcePicker">{editSourceUrl ? <img src={editSourceUrl} alt="PixelPuri source" /> : <div className="sourceEmpty">Upload a still to begin</div>}<p>Use the approved edited still as both first and last frame for a loop.</p></div>
           {editRace.filter((result) => result.status === "succeeded").map((result) => <article className="raceCard" key={result.model}><div className="raceMedia"><img src={result.url} alt="Edited still" /></div><div className="raceInfo"><h3>3 · Approved edited still</h3><button className="labAction" onClick={() => { setVideoSource(result.blob!); setSelectedVideoModel("wan-i2v"); }}>Use as first + last frame</button></div></article>)}
@@ -788,6 +811,7 @@ export default function Home() {
           </article>)}
         </div> : <p className="noRuns">No persisted runs yet. Your next live generation will appear here.</p>}
       </section>
+      </>}
     </main>
   );
 }

@@ -34,6 +34,13 @@ const VIDEO_MODELS = [
   { id: "wan-i2v", label: "Wan Image-to-Video · 480p", priceLabel: "$0.05 / video", price: 0.05, needsImage: true, optionalImage: false, prompt: "Keep the subject centered and preserve its exact design. Add one subtle natural motion and a very slow camera push-in. Keep the background clean and unchanged. No new objects or text." },
 ] as const;
 
+const ANIMATION_PRESETS = [
+  { id: "idle", label: "Idle / breathe", prompt: "The character breathes gently, with a tiny natural body sway. Static locked-off camera. Keep the character centered at exactly the same scale and return to the starting pose for a seamless loop. No new objects or background changes." },
+  { id: "wave", label: "Wave", prompt: "The character raises one hand, makes one small friendly wave, then returns exactly to the original neutral pose. Static locked-off camera. Keep the character centered, same scale, background unchanged, seamless loop." },
+  { id: "nod", label: "Nod", prompt: "The character makes one small affirmative nod, then returns exactly to the original neutral pose. Static locked-off camera. Keep the character centered, same scale, background unchanged, seamless loop." },
+  { id: "walk", label: "Walk in place", prompt: "The character takes a subtle walk-in-place cycle without moving across the frame, then returns to the original neutral pose. Static locked-off camera. Keep the character centered, same scale, background unchanged, seamless loop." },
+] as const;
+
 type GenerationModelKey = typeof GENERATION_MODELS[number]["id"];
 type EditModelKey = typeof EDIT_MODELS[number]["id"];
 type VideoModelKey = typeof VIDEO_MODELS[number]["id"];
@@ -221,8 +228,10 @@ export default function Home() {
   const [editSourceBlob, setEditSourceBlob] = useState<Blob | null>(null);
   const [editSourceUrl, setEditSourceUrl] = useState<string | null>(null);
   const [pixelPuriImages, setPixelPuriImages] = useState<Blob[]>([]);
+  const [pixelPuriUserUrl, setPixelPuriUserUrl] = useState<string | null>(null);
   const [editPrompt, setEditPrompt] = useState("Keep the subject centered and preserve its identity. Replace the background with one flat warm cream colour. Keep the same minimal illustration style. No text or extra objects.");
   const [selectedEditModel, setSelectedEditModel] = useState<EditModelKey>("p-image-edit");
+  const [pixelEditModels, setPixelEditModels] = useState<EditModelKey[]>(["p-image-edit"]);
   const [editRace, setEditRace] = useState<RaceResult[]>([]);
   const [editRunning, setEditRunning] = useState(false);
   const [selectedVideoModel, setSelectedVideoModel] = useState<VideoModelKey>("p-video");
@@ -231,6 +240,7 @@ export default function Home() {
   const [videoSourceUrl, setVideoSourceUrl] = useState<string | null>(null);
   const [videoResult, setVideoResult] = useState<RaceResult | null>(null);
   const [videoRunning, setVideoRunning] = useState(false);
+  const [animationPreset, setAnimationPreset] = useState("idle");
   const lastRun = useRef<Record<string, unknown> | null>(null);
   const sourceUrlRef = useRef<string | null>(null);
   const outputRef = useRef<HTMLDivElement | null>(null);
@@ -524,7 +534,7 @@ export default function Home() {
       setEditRace((current) => current.map((item) => item.model === model.id ? { ...item, status: "running" } : item));
       const metadata = { model: model.id, preset: "Edit lab", style: "edit", subject: editPrompt.trim(), elements: "Uploaded source image", background: "source", backgroundColor: null, prompt: editPrompt.trim() };
       try {
-        const result = await requestEdit(model.id, editPrompt.trim(), model.id === "p-image-edit" ? editInputs : [editInputs[0]]);
+        const result = await requestEdit(model.id, editPrompt.trim(), model.id === "p-image-edit" ? editInputs : [editInputs[1] ?? editInputs[0]]);
         const url = URL.createObjectURL(result.blob);
         setEditRace((current) => current.map((item) => item.model === model.id ? { ...item, status: "succeeded", blob: result.blob, url, timing: result.timing } : item));
         completed.push({ payload: { ...metadata, status: "succeeded", ...result.timing, imageBytes: result.blob.size, contentType: result.blob.type }, blob: result.blob });
@@ -555,7 +565,9 @@ export default function Home() {
 
   function setPixelPuriSources(images: Blob[]) {
     if (!images.length) return;
+    if (pixelPuriUserUrl) URL.revokeObjectURL(pixelPuriUserUrl);
     setPixelPuriImages(images.slice(0, 5));
+    setPixelPuriUserUrl(images[1] ? URL.createObjectURL(images[1]) : null);
     setEditSource(images[0]);
   }
 
@@ -649,9 +661,9 @@ export default function Home() {
       {appMode === "pixelpuri" && <section className="pixelPuriFlow">
         <div className="pixelPuriHeading"><div><p className="eyebrow">PIXELPURI · REFERENCE-GUIDED EDIT · VIDEO</p><h1>One still. One clean loop.</h1></div><p>Upload the PixelPuri still, edit against that exact reference, then use the approved edit as Wan’s first and last frame.</p></div>
         <div className="pixelPuriGrid">
-          <section className="flowStep"><div className="flowStepHeading"><span>1</span><div><strong>Your photo(s)</strong><small>PixelPuri’s style reference is locked and added automatically.</small></div></div><label className="uploadButton">Upload your photo(s)<input type="file" accept="image/*" multiple onChange={(event) => { const files = Array.from(event.target.files ?? []); if (files.length) { void setPixelPuriSubjectPhotos(files).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not load locked reference.")); event.target.value = ""; } }} /></label>{sourceBlob && <button className="textAction" type="button" onClick={() => void setPixelPuriSubjectPhotos([sourceBlob])}>Use benchmark result</button>}<div className="flowPreview">{editSourceUrl ? <img src={editSourceUrl} alt="Locked PixelPuri style reference" /> : <img src="/pixelpuri-style-reference.png" alt="Locked PixelPuri style reference" />}</div><small>{pixelPuriImages.length < 2 ? "Upload at least one user photo" : `${pixelPuriImages.length - 1} user photo(s) ready — click Create full sprite`}</small></section>
-          <section className="flowStep"><div className="flowStepHeading"><span>2</span><div><strong>P-Image edit</strong><small>Full-body PixelPuri sprite, 3:4 output.</small></div></div><label className="flowLabel">PixelPuri edit prompt<textarea value={editPrompt} onChange={(event) => setEditPrompt(event.target.value)} /></label><button className="textAction" type="button" onClick={() => setEditPrompt(pixelPuriEditPrompt)}>Reset to PixelPuri prompt</button><button className="labAction" disabled={pixelPuriImages.length < 2 || !editPrompt.trim() || editRunning} onClick={() => void runEditModels(EDIT_MODELS.filter((model) => model.id === "p-image-edit"), pixelPuriImages)}>{editRunning ? "Editing…" : "Create full sprite"}</button><div className="flowPreview">{editRace.find((result) => result.status === "succeeded")?.url ? <img src={editRace.find((result) => result.status === "succeeded")!.url} alt="P-Image edited sprite" /> : <div className="sourceEmpty">One full sprite appears here</div>}</div></section>
-          <section className="flowStep"><div className="flowStepHeading"><span>3</span><div><strong>Wan seamless loop</strong><small>Approved edit is both first and last frame.</small></div></div><label className="flowLabel">Motion prompt<textarea value={videoPrompt} onChange={(event) => setVideoPrompt(event.target.value)} /></label><button className="labAction" disabled={videoRunning || !videoSourceBlob || !videoPrompt.trim()} onClick={() => void runVideo()}>{videoRunning ? "Generating loop…" : "Generate Wan loop"}</button><div className="flowPreview flowVideo">{videoResult?.url ? <video src={videoResult.url} controls loop playsInline /> : videoSourceUrl ? <img src={videoSourceUrl} alt="Wan first and last frame" /> : <div className="sourceEmpty">Approve an edit first</div>}</div></section>
+          <section className="flowStep"><div className="flowStepHeading"><span>1</span><div><strong>Your photo(s)</strong><small>PixelPuri’s style reference is locked and added automatically.</small></div></div><label className="uploadButton">Upload your photo(s)<input type="file" accept="image/*" multiple onChange={(event) => { const files = Array.from(event.target.files ?? []); if (files.length) { void setPixelPuriSubjectPhotos(files).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not load locked reference.")); event.target.value = ""; } }} /></label>{sourceBlob && <button className="textAction" type="button" onClick={() => void setPixelPuriSubjectPhotos([sourceBlob])}>Use benchmark result</button>}<div className="flowPreview">{pixelPuriUserUrl ? <img src={pixelPuriUserUrl} alt="Uploaded user photo" /> : <div className="sourceEmpty">Your uploaded photo appears here</div>}</div><small>{pixelPuriImages.length < 2 ? "Upload at least one user photo" : `${pixelPuriImages.length - 1} user photo(s) ready — click Create full sprite`}</small></section>
+          <section className="flowStep"><div className="flowStepHeading"><span>2</span><div><strong>Sprite model queue</strong><small>Select models, then create and compare full-body sprites.</small></div></div><div className="choiceRow twoUp">{EDIT_MODELS.map((model) => <button type="button" className={pixelEditModels.includes(model.id) ? "isActive" : ""} key={model.id} onClick={() => setPixelEditModels((current) => current.includes(model.id) ? current.filter((id) => id !== model.id) : [...current, model.id])}>{model.id === "p-image-edit" ? "P-Image Edit · multi-ref" : "Qwen Edit · user photo"}</button>)}</div><label className="flowLabel">PixelPuri edit prompt<textarea value={editPrompt} onChange={(event) => setEditPrompt(event.target.value)} /></label><button className="textAction" type="button" onClick={() => setEditPrompt(pixelPuriEditPrompt)}>Reset to PixelPuri prompt</button><button className="labAction" disabled={pixelPuriImages.length < 2 || !pixelEditModels.length || !editPrompt.trim() || editRunning} onClick={() => void runEditModels(EDIT_MODELS.filter((model) => pixelEditModels.includes(model.id)), pixelPuriImages)}>{editRunning ? "Queue running…" : "Queue sprite models"}</button><div className="flowPreview">{editRace.find((result) => result.status === "succeeded")?.url ? <img src={editRace.find((result) => result.status === "succeeded")!.url} alt="P-Image edited sprite" /> : <div className="sourceEmpty">Queued sprite results appear here</div>}</div></section>
+          <section className="flowStep"><div className="flowStepHeading"><span>3</span><div><strong>Animation + locked loop</strong><small>Wan I2V uses the approved sprite as both first and last frame.</small></div></div><div className="choiceRow">{ANIMATION_PRESETS.map((item) => <button type="button" className={animationPreset === item.id ? "isActive" : ""} key={item.id} onClick={() => { setAnimationPreset(item.id); setVideoPrompt(item.prompt); }}>{item.label}</button>)}</div><label className="flowLabel">Motion prompt<textarea value={videoPrompt} onChange={(event) => setVideoPrompt(event.target.value)} /></label><button className="labAction" disabled={videoRunning || !videoSourceBlob || !videoPrompt.trim()} onClick={() => void runVideo()}>{videoRunning ? "Wan queued…" : "Queue Wan loop"}</button><div className="flowPreview flowVideo">{videoResult?.url ? <video src={videoResult.url} controls loop playsInline /> : videoSourceUrl ? <img src={videoSourceUrl} alt="Wan first and last frame" /> : <div className="sourceEmpty">Approve a sprite first</div>}</div></section>
         </div>
         {error && <p className="labError" role="alert">{error}</p>}
       </section>}
